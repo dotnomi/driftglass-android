@@ -1,5 +1,6 @@
 #!/bin/bash
-# Creates the signing key and stores it as secrets of the GitHub repository.
+# Creates the signing key, stores it as secrets of the GitHub repository and
+# starts the automatic builds.
 #
 # Android only installs an update when it is signed with the same key as the
 # installed app. Keep a backup of the folder below.
@@ -23,6 +24,9 @@ fi
 
 base64 --wrap=0 "$key" | gh secret set SIGNING_KEY --repo "$repository"
 tr -d '\n' < "$password" | gh secret set SIGNING_PASSWORD --repo "$repository"
+
+gh workflow enable build.yml --repo "$repository"
+gh workflow run build.yml --repo "$repository"
 
 echo
 echo "Done. Back up this folder, without it there are no more updates:"

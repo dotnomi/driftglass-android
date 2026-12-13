@@ -293,18 +293,14 @@ def compose_message_list(source):
 
 @step("Dark message text", code=True)
 def dark_message(source):
-    """The card colour behind mails, both for the current and the older message styles."""
+    """Mails without a background of their own get the card colour instead of black."""
     card = load_colors()["dark"]["surface"]
     source.replace(
-        "feature/mail/message/reader/impl/src/commonMain/kotlin/net/thunderbird/feature/mail/message/reader/impl/"
-        "css/DefaultGlobalCssStyleProvider.kt",
-        (r"background: #121212", f"background: {card}"),
-        (r"^(class|internal class) DefaultGlobalCssStyleProvider private constructor\(\n",
-         r"\g<0>    useDarkMode: Boolean,\n"),
-        (r"^(\s+\|)  body \{ font-size: 0\.9rem; \}\n",
-         rf'\g<0>\1  ${{if (useDarkMode) "html, body {{ background: {card}; }}" else ""}}\n'),
-        (r"^(\s+)(override fun create\(htmlSettings: HtmlSettings\): CssStyleProvider = "
-         r"DefaultGlobalCssStyleProvider\()$", r"\1\2\n\1    useDarkMode = htmlSettings.useDarkMode,"),
+        f"{LEGACY_UI}/java/com/fsck/k9/view/MessageWebView.kt",
+        (r"^(\s+)webView\.showInDarkMode\(\)$",
+         rf'\g<0>\n\1cardStyle = "<style>:where(html, body) {{ background: {card}; }}</style>"'),
+        (r"^    private fun configureDarkLightMode\(", r'    private var cardStyle = ""\n\n\g<0>'),
+        (r'loadDataWithBaseURL\("about:blank", htmlText,', 'loadDataWithBaseURL("about:blank", htmlText + cardStyle,'),
     )
 
 

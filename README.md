@@ -60,8 +60,8 @@ git clone --depth 1 --branch THUNDERBIRD_26_0 https://github.com/thunderbird/thu
 VERSION=26.0 REVISION=1 ./build.sh thunderbird-android driftglass.apk
 ```
 
-The APK is unsigned. `setup-signing.sh` creates a key and stores it as secrets of the repository,
-which the workflow needs to publish releases.
+The APK is unsigned. `setup-signing.sh` creates a key, stores it as secrets of the repository and
+starts the automatic builds.
 
 ## License
 
