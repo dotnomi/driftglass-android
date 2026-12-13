@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Widget.Driftglass.ComposeButton" parent="Widget.Material3.FloatingActionButton.Primary">
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.Driftglass.Round</item>
+    </style>
+
+    <style name="ShapeAppearance.Driftglass.Round" parent="">
+        <item name="cornerSize">50%</item>
+    </style>
+</resources>
