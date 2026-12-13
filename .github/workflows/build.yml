@@ -1,0 +1,191 @@
+name: Build
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  push:
+    branches: [driftglass]
+    paths: [apply.py, build.sh, colors.toml, overlay/**]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build
+
+env:
+  UPSTREAM: thunderbird/thunderbird-android
+
+jobs:
+  check:
+    name: Look for a new Thunderbird
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      revision: ${{ steps.check.outputs.revision }}
+    steps:
+      # GitHub turns off schedules after 60 quiet days, this resets the counter
+      - name: Keep the schedule alive
+        if: github.event_name == 'schedule'
+        run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: check
+        run: ./check.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_SIGNING_KEY: ${{ secrets.SIGNING_KEY != '' }}
+          PUBLISH: ${{ inputs.publish != false || github.event_name != 'workflow_dispatch' }}
+
+  build:
+    name: Build ${{ needs.check.outputs.version }}
+    needs: check
+    if: needs.check.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: driftglass
+
+      - name: Get Thunderbird
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: refs/tags/${{ needs.check.outputs.tag }}
+          path: thunderbird
+          persist-credentials: false
+
+      - name: Free up disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/local/.ghcup /opt/az
+
+      - name: Use the Gradle settings Thunderbird uses on GitHub
+        run: |
+          mkdir -p ~/.gradle
+          if [ -f thunderbird/.github/ci-gradle.properties ]; then
+            cp thunderbird/.github/ci-gradle.properties ~/.gradle/gradle.properties
+          fi
+
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+        with:
+          cache-provider: basic
+
+      - name: Build
+        run: driftglass/build.sh thunderbird driftglass-unsigned.apk
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          REVISION: ${{ needs.check.outputs.revision }}
+          GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          MICROSOFT_CLIENT_ID: ${{ vars.MICROSOFT_CLIENT_ID }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: |
+            driftglass-unsigned.apk
+            skipped.md
+
+  test:
+    name: Start the app
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+
+      - name: Allow hardware acceleration
+        run: sudo chmod 666 /dev/kvm
+
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: aosp_atd
+          arch: x86_64
+          script: ./smoke-test.sh driftglass-unsigned.apk
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke-test
+          path: smoke-test/
+
+  release:
+    name: Release ${{ needs.check.outputs.version }}
+    needs: [check, build, test]
+    if: inputs.publish || github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+
+      - name: Sign
+        run: ./sign.sh driftglass-unsigned.apk "driftglass-$VERSION.apk"
+        env:
+          VERSION: ${{ needs.check.outputs.version }}-${{ needs.check.outputs.revision }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+
+      - name: Publish
+        run: |
+          {
+            echo "Based on [Thunderbird $UPSTREAM_VERSION](https://github.com/$UPSTREAM/releases/tag/$TAG)."
+            if [ -s skipped.md ]; then
+              printf '\nThese parts of the theme did not fit this version and were left out:\n\n'
+              cat skipped.md
+            fi
+          } > notes.md
+          gh release create "v$VERSION" "driftglass-$VERSION.apk" \
+            --target "$GITHUB_SHA" --title "Driftglass $VERSION" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          UPSTREAM_VERSION: ${{ needs.check.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}-${{ needs.check.outputs.revision }}
+
+  report:
+    name: Report problems
+    needs: [check, build, test, release]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue
+        run: |
+          title="Build failed: Thunderbird ${VERSION:-unknown}"
+          open=$(gh issue list --state open --json title --jq '.[].title')
+          if ! grep -qxF "$title" <<< "$open"; then
+            gh issue create --title "$title" --body "The build is retried every three hours. Log: $LOG"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+          LOG: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
